@@ -589,6 +589,43 @@ export function shouldDismissCommentThread(target: EventTarget | null) {
   );
 }
 
+type ScrollPositionSnapshot = {
+  element: HTMLElement;
+  top: number;
+  left: number;
+};
+
+function getScrollableAncestorSnapshot(
+  element: HTMLElement | null,
+): ScrollPositionSnapshot | null {
+  let current = element?.parentElement ?? null;
+
+  while (current) {
+    const style = getComputedStyle(current);
+    const canScrollY =
+      style.overflowY === "auto" || style.overflowY === "scroll";
+
+    if (canScrollY && current.scrollHeight > current.clientHeight) {
+      return {
+        element: current,
+        top: current.scrollTop,
+        left: current.scrollLeft,
+      };
+    }
+
+    current = current.parentElement;
+  }
+
+  return null;
+}
+
+function restoreScrollPosition(snapshot: ScrollPositionSnapshot | null) {
+  if (!snapshot) return;
+
+  snapshot.element.scrollTop = snapshot.top;
+  snapshot.element.scrollLeft = snapshot.left;
+}
+
 const RichTextEditorSurface = memo(function RichTextEditorSurface({
   page,
   activeDocumentPath,
@@ -1693,7 +1730,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         nextComments.delete(id);
       }
 
-      const chain = currentEditor.chain().focus();
+      const chain = currentEditor
+        .chain()
+        .focus(undefined, { scrollIntoView: false });
       for (const id of commentIdsToDelete) {
         chain.removeCommentId(id);
       }
@@ -1795,8 +1834,13 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       }
       commentsRef.current = nextComments;
       setComments(nextComments);
+      const scrollSnapshot = getScrollableAncestorSnapshot(
+        currentEditor.view.dom,
+      );
 
-      const chain = currentEditor.chain().focus();
+      const chain = currentEditor
+        .chain()
+        .focus(undefined, { scrollIntoView: false });
       for (const id of commentIdsToDelete) {
         chain.removeCommentId(id);
       }
@@ -1814,7 +1858,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         current.filter((commentId) => !deletedIds.has(commentId)),
       );
       emitMarkdownChange(currentEditor.getJSON(), nextComments);
+      restoreScrollPosition(scrollSnapshot);
       requestAnimationFrame(() => {
+        restoreScrollPosition(scrollSnapshot);
         measureLayout();
       });
     },

@@ -136,6 +136,90 @@ test.describe("CriticMarkup review flows", () => {
     });
   });
 
+  test("preserves page scroll position after deleting a comment", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "delete-scroll.md",
+      [
+        "# Delete Scroll",
+        "",
+        ...Array.from(
+          { length: 40 },
+          (_, index) =>
+            `Intro paragraph ${index + 1} keeps the document tall before the reviewed sentence.`,
+        ),
+        "",
+        'This lower paragraph has {==target text==}{>>Remove this note<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"} that should not move the reader.',
+        "",
+        ...Array.from(
+          { length: 80 },
+          (_, index) =>
+            `Trailing paragraph ${index + 1} keeps the page scrollable after the comment.`,
+        ),
+        "",
+      ].join("\n\n"),
+    );
+
+    await openMarkdownFile(page, filePath);
+    const deleteButton = page.getByTestId("comment-rail-c1-action-delete");
+    await expect(deleteButton).toBeVisible();
+    const scrollDocumentWorkspace = (top: number) =>
+      page.evaluate((nextScrollTop) => {
+        const scroller = Array.from(
+          document.querySelectorAll<HTMLElement>("main, main *"),
+        ).find((element) => {
+          const style = getComputedStyle(element);
+          return (
+            (style.overflowY === "auto" || style.overflowY === "scroll") &&
+            element.scrollHeight > element.clientHeight
+          );
+        });
+
+        if (!scroller) {
+          throw new Error("Could not find the scrollable document workspace");
+        }
+
+        scroller.scrollTop = nextScrollTop;
+      }, top);
+    const getDocumentWorkspaceScrollTop = () =>
+      page.evaluate(() => {
+        const scroller = Array.from(
+          document.querySelectorAll<HTMLElement>("main, main *"),
+        ).find((element) => {
+          const style = getComputedStyle(element);
+          return (
+            (style.overflowY === "auto" || style.overflowY === "scroll") &&
+            element.scrollHeight > element.clientHeight
+          );
+        });
+
+        if (!scroller) {
+          throw new Error("Could not find the scrollable document workspace");
+        }
+
+        return scroller.scrollTop;
+      });
+
+    await scrollDocumentWorkspace(900);
+    await expect.poll(getDocumentWorkspaceScrollTop).toBeGreaterThan(200);
+    const beforeDeleteScrollY = await getDocumentWorkspaceScrollTop();
+    expect(beforeDeleteScrollY).toBeGreaterThan(200);
+
+    await deleteButton.evaluate((element) => {
+      (element as HTMLButtonElement).click();
+    });
+    await expect(page.getByTestId("comment-rail-c1")).toHaveCount(0);
+
+    const afterDeleteScrollY = await getDocumentWorkspaceScrollTop();
+    logE2eEvent("criticmarkup.comment-delete-scroll", {
+      beforeDeleteScrollY,
+      afterDeleteScrollY,
+    });
+    expect(afterDeleteScrollY).toBeGreaterThan(beforeDeleteScrollY - 100);
+  });
+
   test("shows tooltips for selection menu formatting actions", async ({
     page,
   }) => {
