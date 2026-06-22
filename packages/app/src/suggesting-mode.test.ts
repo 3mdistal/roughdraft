@@ -2,8 +2,15 @@ import { Editor } from "@tiptap/core";
 import type { Mark as ProseMirrorMark } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
-import { createCriticChange } from "./critic-markup";
-import { createEditorExtensions } from "./editor-extensions";
+import {
+  createCriticChange,
+  criticMarkdownToEditorState,
+  editorStateToCriticMarkdown,
+} from "./critic-markup";
+import {
+  createEditorExtensions,
+  SUGGESTED_PARAGRAPH_SENTINEL,
+} from "./editor-extensions";
 
 /**
  * Helper: build a tiptap Editor in JSDOM with the standard Roughdraft
@@ -416,6 +423,134 @@ function getMarks(editor: Editor): Array<{ text: string; kind: string }> {
   });
   return marks;
 }
+
+/**
+ * Helper: simulate an Enter press in suggesting mode.
+ *
+ * Mirrors the (fixed) `event.key === "Enter"` branch of handleKeyDown in
+ * PageCard.tsx: a collapsed caret anywhere in a textblock splits the block
+ * and inserts a sentinel addition representing a suggested paragraph break.
+ * Returns the new change's id, or null if the press was a no-op.
+ */
+function suggestingEnter(editor: Editor): string | null {
+  const view = editor.view;
+  const { selection } = view.state;
+  if (!selection.empty) return null;
+
+  const $from = selection.$from;
+  if (!$from.parent.isTextblock) return null;
+
+  const change = createCriticChange("addition", undefined, {
+    existingChanges: [],
+  });
+  const mark = view.state.schema.marks.criticChange.create(change);
+  const tr = view.state.tr.split(selection.from);
+  const insertPos = tr.selection.from;
+  tr.insert(
+    insertPos,
+    view.state.schema.text(SUGGESTED_PARAGRAPH_SENTINEL, [mark]),
+  );
+  tr.setSelection(
+    TextSelection.create(
+      tr.doc,
+      insertPos + SUGGESTED_PARAGRAPH_SENTINEL.length,
+    ),
+  );
+  view.dispatch(tr);
+  return change.changeId;
+}
+
+function setCaret(editor: Editor, pos: number) {
+  editor.view.dispatch(
+    editor.state.tr.setSelection(TextSelection.create(editor.state.doc, pos)),
+  );
+}
+
+describe("suggesting a paragraph break (carriage return)", () => {
+  it("inserts a suggested break in the MIDDLE of a paragraph", () => {
+    const editor = createTestEditor("<p>Hello world</p>");
+    setCaret(editor, 6); // between "Hello" and " world"
+
+    const changeId = suggestingEnter(editor);
+
+    expect(changeId).not.toBeNull();
+    expect(editor.state.doc.childCount).toBe(2);
+    const additions = getMarks(editor).filter((m) => m.kind === "addition");
+    expect(
+      additions.some((m) => m.text.includes(SUGGESTED_PARAGRAPH_SENTINEL)),
+    ).toBe(true);
+
+    editor.destroy();
+  });
+
+  it("accepting a mid-paragraph break keeps the split and drops the sentinel", () => {
+    const editor = createTestEditor("<p>Hello world</p>");
+    setCaret(editor, 6);
+    const changeId = suggestingEnter(editor);
+
+    editor.commands.acceptCriticChange(changeId as string);
+
+    expect(editor.state.doc.childCount).toBe(2);
+    expect(editor.state.doc.child(0).textContent).toBe("Hello");
+    expect(editor.state.doc.child(1).textContent).toBe(" world");
+    expect(editor.state.doc.textContent).not.toContain(
+      SUGGESTED_PARAGRAPH_SENTINEL,
+    );
+    expect(getMarks(editor)).toHaveLength(0);
+
+    editor.destroy();
+  });
+
+  it("rejecting a mid-paragraph break rejoins the original paragraph", () => {
+    const editor = createTestEditor("<p>Hello world</p>");
+    setCaret(editor, 6);
+    const changeId = suggestingEnter(editor);
+
+    editor.commands.rejectCriticChange(changeId as string);
+
+    expect(editor.state.doc.childCount).toBe(1);
+    expect(editor.state.doc.textContent).toBe("Hello world");
+    expect(getMarks(editor)).toHaveLength(0);
+
+    editor.destroy();
+  });
+
+  it("still works at the END of a paragraph and rejects cleanly (regression)", () => {
+    const editor = createTestEditor("<p>Hello world</p>");
+    setCaret(editor, editor.state.doc.resolve(1).end());
+    const changeId = suggestingEnter(editor);
+    expect(editor.state.doc.childCount).toBe(2);
+
+    editor.commands.rejectCriticChange(changeId as string);
+
+    expect(editor.state.doc.childCount).toBe(1);
+    expect(editor.state.doc.textContent).toBe("Hello world");
+    expect(getMarks(editor)).toHaveLength(0);
+
+    editor.destroy();
+  });
+
+  it("survives a CriticMarkup markdown round-trip", () => {
+    const editor = createTestEditor("<p>Hello world</p>");
+    setCaret(editor, 6);
+    suggestingEnter(editor);
+
+    const md = editorStateToCriticMarkdown(editor.getJSON(), new Map());
+    const { doc } = criticMarkdownToEditorState(md);
+    const reimported = createTestEditor();
+    reimported.commands.setContent(doc);
+
+    const additions = getMarks(reimported).filter(
+      (m) => m.kind === "addition",
+    );
+    expect(
+      additions.some((m) => m.text.includes(SUGGESTED_PARAGRAPH_SENTINEL)),
+    ).toBe(true);
+
+    editor.destroy();
+    reimported.destroy();
+  });
+});
 
 describe("suggesting mode type-over inside an insertion", () => {
   it("should replace addition text in-place when typing over a selection that is entirely within an addition", () => {

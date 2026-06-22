@@ -15,6 +15,7 @@ import type {
   Node as ProseMirrorNode,
 } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { canJoin } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import { rawMarkdownBlockAttribute } from "./markdown";
@@ -406,8 +407,22 @@ const CriticChange = Mark.create({
                 sentinelPositions.length > 0 &&
                 isOnlyTextblockContent(state.doc, range.from, range.to)
               ) {
+                // End-of-block suggested break: the new paragraph holds only
+                // the sentinel, so drop the whole paragraph to rejoin.
                 const $from = state.doc.resolve(range.from);
                 tr.delete($from.before(), $from.after());
+              } else if (sentinelPositions.length > 0) {
+                // Mid-paragraph suggested break: remove the added content, then
+                // rejoin the two paragraphs the break split apart so rejecting
+                // fully undoes the suggestion (not just the sentinel).
+                const joinBoundaries = sentinelPositions.map((position) =>
+                  state.doc.resolve(position).before(),
+                );
+                tr.delete(range.from, range.to);
+                for (const boundary of [...joinBoundaries].reverse()) {
+                  const mapped = tr.mapping.map(boundary);
+                  if (canJoin(tr.doc, mapped)) tr.join(mapped);
+                }
               } else {
                 tr.delete(range.from, range.to);
               }

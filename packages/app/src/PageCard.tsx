@@ -1050,7 +1050,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
             const $from = selection.$from;
             if (!$from.parent.isTextblock) return true;
-            if ($from.parentOffset !== $from.parent.content.size) return true;
 
             const change = createCriticChange("addition", undefined, {
               existingChanges: getDocumentCriticChanges(currentEditor),
